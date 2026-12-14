@@ -90,6 +90,8 @@ const $ = id => document.getElementById(id);
 const BROKER = "wss://x79471d2.aka.us-east-1.emqxsl.com:8084/mqtt";
 const TEMA_DATOS = "collar/datos";
 const TEMA_ORDEN = "collar/cmd";
+// PEGA AQUÍ tu token gratis de my.unwiredlabs.com (para ubicar por antena)
+const TOKEN_ANTENAS = "pk.2f1de0a73ae978b844fcfa35882e98b6";
 
 const mapa = L.map("mapa").setView([23.6, -102.5], 4);
 L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
@@ -108,25 +110,18 @@ const antenas = {};  // antenas ya consultadas, para no gastar el límite diario
 async function ubicarPorAntena(d) {
   const clave = [d.mcc, d.mnc, d.tac, d.cid].join("-");
   if (antenas[clave]) return antenas[clave];
-  // beaconDB: gratis y sin token
-  const r = await fetch("https://api.beacondb.net/v1/geolocate", {
+  if (!TOKEN_ANTENAS) throw new Error("Falta poner el token de antenas en la página.");
+  const r = await fetch("https://us1.unwiredlabs.com/v2/process", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      considerIp: false,  // que no use la ubicación de tu internet
-      fallbacks: { ipf: false, lacf: true },
-      cellTowers: [{
-        radioType: "lte", mobileCountryCode: d.mcc, mobileNetworkCode: d.mnc,
-        locationAreaCode: d.tac, cellId: d.cid
-      }]
+      token: TOKEN_ANTENAS, radio: "lte", mcc: d.mcc, mnc: d.mnc,
+      cells: [{ lac: d.tac, cid: d.cid }]
     })
   });
-  if (r.status === 404) antenas[clave] = { error: "Tu antena todavía no está en la base gratuita." };
-  else if (!r.ok) throw new Error("El servicio de antenas respondió con error " + r.status);
-  else {
-    const j = await r.json();
-    antenas[clave] = { lat: j.location.lat, lon: j.location.lng, radio: j.accuracy };
-  }
+  const j = await r.json();
+  antenas[clave] = j.status === "ok"
+    ? { lat: j.lat, lon: j.lon, radio: j.accuracy }
+    : { error: "No se pudo ubicar la antena: " + (j.message || "sin detalle") };
   return antenas[clave];
 }
 
