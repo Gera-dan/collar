@@ -90,8 +90,6 @@ const $ = id => document.getElementById(id);
 const BROKER = "wss://x79471d2.aka.us-east-1.emqxsl.com:8084/mqtt";
 const TEMA_DATOS = "collar/datos";
 const TEMA_ORDEN = "collar/cmd";
-// PEGA AQUÍ tu token gratis de my.unwiredlabs.com (para ubicar por antena)
-const TOKEN_ANTENAS = "";
 
 const mapa = L.map("mapa").setView([23.6, -102.5], 4);
 L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
@@ -103,27 +101,6 @@ const perro = L.marker([19.4326, -99.1332], {
 
 let buscando = false, cliente = null, sonando = false;
 let ultimaBusqueda = 0, ultimoPunto = null;
-let circulo = null, turno = 0;
-const antenas = {};  // antenas ya consultadas, para no gastar el límite diario
-
-// Convierte los datos de la antena en coordenadas aproximadas
-async function ubicarPorAntena(d) {
-  const clave = [d.mcc, d.mnc, d.tac, d.cid].join("-");
-  if (antenas[clave]) return antenas[clave];
-  if (!TOKEN_ANTENAS) throw new Error("Falta poner el token de antenas en la página.");
-  const r = await fetch("https://us1.unwiredlabs.com/v2/process", {
-    method: "POST",
-    body: JSON.stringify({
-      token: TOKEN_ANTENAS, radio: "lte", mcc: d.mcc, mnc: d.mnc,
-      cells: [{ lac: d.tac, cid: d.cid }]
-    })
-  });
-  const j = await r.json();
-  antenas[clave] = j.status === "ok"
-    ? { lat: j.lat, lon: j.lon, radio: j.accuracy }
-    : { error: "No se pudo ubicar la antena: " + (j.message || "sin detalle") };
-  return antenas[clave];
-}
 
 // Convierte las coordenadas en calle y colonia
 async function buscarDireccion(lat, lon) {
@@ -143,61 +120,27 @@ async function buscarDireccion(lat, lon) {
   }
 }
 
-function quitarCirculo() {
-  if (circulo) circulo.remove();
-  circulo = null;
-}
-
-// radio = 0 es GPS; mayor que 0 es posición aproximada por antena
-function pintarPosicion(lat, lon, guardado, radio) {
-  $("cargando").hidden = true;
-  document.querySelectorAll(".info").forEach(e => e.hidden = false);
-  $("ir").hidden = false;
-  perro.setLatLng([lat, lon]).addTo(mapa);
-  quitarCirculo();
-  $("coords").textContent = lat.toFixed(5) + ", " + lon.toFixed(5);
-  $("ir").href = `https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}`;
-  const reloj = new Date().toLocaleTimeString("es-MX");
-
-  if (radio > 0) {
-    circulo = L.circle([lat, lon], { radius: radio, color: "#d93a4a" }).addTo(mapa);
-    mapa.fitBounds(circulo.getBounds());
-    $("lugar").textContent = "Zona aproximada (por antena)";
-    $("hora").textContent = `Margen de unos ${Math.round(radio)} m. Recibido a las ${reloj}`;
-    ultimoPunto = null; ultimaBusqueda = 0;
-  } else {
+function mostrar(d, guardado) {
+  const lat = Number(d.lat), lon = Number(d.lon);
+  // 0,0 significa que el GPS aún no tiene señal
+  if (d.lat != null && d.lon != null && Number.isFinite(lat) && Number.isFinite(lon) && (lat || lon)) {
+    $("cargando").hidden = true;
+    document.querySelectorAll(".info").forEach(e => e.hidden = false);
+    $("ir").hidden = false;
+    perro.setLatLng([lat, lon]).addTo(mapa);
     mapa.setView([lat, lon], Math.max(mapa.getZoom(), 17));
+    $("coords").textContent = lat.toFixed(5) + ", " + lon.toFixed(5);
+    $("ir").href = `https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}`;
     $("hora").textContent = guardado
       ? "Última posición guardada (puede ser vieja)"
-      : "GPS. Recibido a las " + reloj;
+      : "Recibido a las " + new Date().toLocaleTimeString("es-MX");
     buscarDireccion(lat, lon);
   }
-}
-
-async function mostrar(d, guardado) {
-  const miTurno = ++turno;
-
   const v = [d.ax, d.ay, d.az].map(Number);
   if (v.every(Number.isFinite)) {
     ["ax", "ay", "az"].forEach((k, i) => $(k).textContent = k[1].toUpperCase() + ": " + v[i].toFixed(1));
     const fuerza = Math.abs(Math.hypot(...v) - 9.8);
     $("actividad").textContent = fuerza < 0.8 ? "quieto" : fuerza < 4 ? "caminando" : "corriendo o brincando";
-  }
-
-  const lat = Number(d.lat), lon = Number(d.lon);
-  // 0,0 significa que el GPS aún no tiene señal
-  if (d.lat != null && d.lon != null && Number.isFinite(lat) && Number.isFinite(lon) && (lat || lon)) {
-    pintarPosicion(lat, lon, guardado, 0);
-  } else if (d.cid != null) {
-    try {
-      const p = await ubicarPorAntena(d);
-      // Si mientras tanto llegó otro dato o se dejó de buscar, no pintar
-      if (miTurno !== turno || !buscando) return;
-      if (p.error) $("estado").textContent = p.error;
-      else pintarPosicion(Number(p.lat), Number(p.lon), false, Number(p.radio) || 1000);
-    } catch (e) {
-      $("estado").textContent = e.message;
-    }
   }
 }
 
@@ -233,9 +176,8 @@ function conectar() {
   cliente.on("message", (tema, msg, paquete) => {
     if (!buscando) return;
     try {
-      const datos = JSON.parse(msg.toString());
+      mostrar(JSON.parse(msg.toString()), paquete.retain);
       $("estado").textContent = "Recibiendo datos del collar.";
-      mostrar(datos, paquete.retain);
     } catch {
       $("estado").textContent = "Llegó un dato con formato incorrecto.";
     }
@@ -257,8 +199,6 @@ $("luz").onclick = () => {
 };
 $("buscar").onclick = () => {
   buscando = !buscando;
-  turno++;
-  quitarCirculo();
   $("buscar").textContent = buscando ? "Dejar de buscar" : "🔍 Buscar";
   $("tranqui").hidden = buscando;
   $("zona").hidden = !buscando;
